@@ -1,0 +1,88 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Common Accent Colors */
+  --comic-red: #ED1D24;
+  --comic-muted-red: #BA1A20;
+  
+  /* Defaults to Dark Mode values */
+  --comic-bg-page: #1E2229;       /* Deep Charcoal */
+  --comic-bg-card: #2C323E;       /* Cool Slate */
+  --comic-bg-card-hover: #373e4d; /* Slightly lighter Cool Slate */
+  --comic-text-primary: #F8F9FA;  /* Off-White */
+  --comic-text-secondary: #a0aec0;
+  --comic-border: rgba(44, 50, 62, 0.4); /* #2C323E with 40% opacity */
+}
+
+/* Light mode overrides */
+.theme-light {
+  --comic-bg-page: #F8F9FA;       /* Off-White */
+  --comic-bg-card: #FFFFFF;       /* Pure White */
+  --comic-bg-card-hover: #f1f3f5;  /* Slightly darker Off-white */
+  --comic-text-primary: #1E2229;  /* Deep Charcoal */
+  --comic-text-secondary: #5a6578;
+  --comic-border: rgba(44, 50, 62, 0.15); /* #2C323E with 15% opacity */
+}
+
+/* Dark mode overrides (explicit helper class) */
+.theme-dark {
+  --comic-bg-page: #1E2229;
+  --comic-bg-card: #2C323E;
+  --comic-bg-card-hover: #373e4d;
+  --comic-text-primary: #F8F9FA;
+  --comic-text-secondary: #a0aec0;
+  --comic-border: rgba(44, 50, 62, 0.5); /* #2C323E with 50% opacity */
+}
+
+body {
+  margin: 0;
+  font-family: 'Outfit', 'Inter', sans-serif;
+  background-color: #12141c; /* Background for desk area around screen */
+}
+
+/* Webkit scrollbar matching Modern Comic layout colors */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--comic-bg-page);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--comic-border);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--comic-red);
+}
+
+/* Micro-animations */
+@keyframes fadeIn {
+  from { opacity: 0; transform: scale(0.98); }
+  to { opacity: 1; transform: scale(1); }
+}
+.animate-fadeIn {
+  animation: fadeIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes scanline {
+  0% { top: 0%; }
+  50% { top: 100%; }
+  100% { top: 0%; }
+}
+.animate-scanline {
+  animation: scanline 2.2s linear infinite;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
