@@ -440,6 +440,14 @@ const MODULAR_KITS = [
   }
 ];
 
+const structuralStages = [
+  { id: 'all', en: 'All Materials', te: 'అన్ని మెటీరియల్స్' },
+  { id: 'stage_1_slap', en: '1. Slap Casting', te: '1. స్లాబ్ పైపింగ్' },
+  { id: 'stage_2_wall', en: '2. Wall Piping/Boxes', te: '2. వాల్ కటింగ్ & బాక్సులు' },
+  { id: 'stage_3_wiring', en: '3. Wire Pulling', te: '3. వైరింగ్ & DB బోర్డులు' },
+  { id: 'stage_4_finishing', en: '4. Finishing Trims', te: '4. ఫినిషింగ్ ఫిట్టింగ్స్' }
+];
+
 export default function App() {
   const [currentScreen, setCurrentScreen] = useState('home'); // 'home' | 'materials' | 'cart' | 'list-preview' | 'history'
   const [isDarkMode, setIsDarkMode] = useState(true); // Default to Dark Mode as starting theme
@@ -473,7 +481,16 @@ export default function App() {
     const cachedHistory = localStorage.getItem('elec_worker_history');
     if (cachedHistory) {
       try {
-        setHistory(JSON.parse(cachedHistory));
+        const parsed = JSON.parse(cachedHistory);
+        if (Array.isArray(parsed)) {
+          const formatted = parsed.map(p => ({
+            ...p,
+            project_name: p.project_name || p.name,
+            created_at: p.created_at || new Date().toISOString(),
+            cart_payload: p.cart_payload || p.items || []
+          }));
+          setHistory(formatted);
+        }
       } catch (err) { }
     }
     const cachedCart = localStorage.getItem('elec_worker_cart');
@@ -525,7 +542,7 @@ export default function App() {
   }, []);
 
   // 1. Live state listener function to fetch history records from your server
-  const fetchSavedProjectsHistory = async () => {
+  const loadSavedProjects = async () => {
     try {
       const response = await fetch('http://localhost:8000/api/projects');
       if (response.ok) {
@@ -534,21 +551,36 @@ export default function App() {
         const formattedData = liveData.map(p => ({
           id: p.id,
           name: p.project_name,
+          project_name: p.project_name,
+          created_at: p.created_at,
           date: p.created_at ? new Date(p.created_at).toLocaleDateString(lang === 'en' ? 'en-US' : 'te-IN', {
             year: 'numeric', month: 'short', day: 'numeric'
           }) : 'Unknown Date',
-          items: p.cart_payload?.items || []
+          cart_payload: p.cart_payload,
+          items: p.cart_payload?.items || p.cart_payload || []
         }));
         setHistory(formattedData);
       } else {
         console.warn("Backend history error instance, falling back securely to local storage cache.");
         const localBackup = JSON.parse(localStorage.getItem('elec_worker_history') || '[]');
-        setHistory(localBackup);
+        const formattedBackup = localBackup.map(p => ({
+          ...p,
+          project_name: p.project_name || p.name,
+          created_at: p.created_at || new Date().toISOString(),
+          cart_payload: p.cart_payload || p.items || []
+        }));
+        setHistory(formattedBackup);
       }
     } catch (error) {
       console.error("Network interface offline while gathering history metrics:", error);
       const localBackup = JSON.parse(localStorage.getItem('elec_worker_history') || '[]');
-      setHistory(localBackup);
+      const formattedBackup = localBackup.map(p => ({
+        ...p,
+        project_name: p.project_name || p.name,
+        created_at: p.created_at || new Date().toISOString(),
+        cart_payload: p.cart_payload || p.items || []
+      }));
+      setHistory(formattedBackup);
     }
   };
 
@@ -561,7 +593,7 @@ export default function App() {
 
       if (response.ok) {
         triggerToast(lang === 'en' ? "Project record cleared!" : "ప్రాజెక్ట్ రికార్డ్ తొలగించబడింది!");
-        fetchSavedProjectsHistory(); // Refresh the list from the database instantly
+        loadSavedProjects(); // Refresh the list from the database instantly
       } else {
         // Fallback local operation sequence
         const updatedHistory = history.filter(p => p.id !== projectId);
@@ -576,9 +608,14 @@ export default function App() {
     }
   };
 
+  const handleDeleteProject = (projectId) => {
+    deleteProjectLogEntry(projectId);
+  };
+
+  // Automatically load project history whenever the user toggles into the history panel view screen
   useEffect(() => {
     if (currentScreen === 'history') {
-      fetchSavedProjectsHistory();
+      loadSavedProjects();
     }
   }, [currentScreen]);
 
@@ -620,10 +657,14 @@ export default function App() {
   };
 
   // Direct mapping brand/quantity add to PostgreSQL scheme compatible cart array
-  const handleAddOrUpdateCart = (material, brand, qtyInput) => {
+  const handleAddOrUpdateCart = (material, brand, qtyInput, color, length) => {
     if (!material) return;
+    const isWire = material.image_slug && material.image_slug.startsWith('wire_');
     const existingIndex = cart.findIndex(
-      (item) => item.materialId === material.id && item.brand === brand
+      (item) => 
+        item.materialId === material.id && 
+        item.brand === brand &&
+        (!isWire || (item.color === color && item.length === length))
     );
 
     const matName = lang === 'en' ? (material.name_en || material.nameEN) : (material.name_te || material.nameTE);
@@ -641,16 +682,30 @@ export default function App() {
     if (existingIndex > -1) {
       const updated = [...cart];
       updated[existingIndex].qty = qtyInput;
+      if (isWire) {
+        updated[existingIndex].color = color || 'Red';
+        updated[existingIndex].length = length || '90m';
+      }
       setCart(updated);
     } else {
-      setCart([...cart, { materialId: material.id, brand, qty: qtyInput }]);
+      const newItem = { materialId: material.id, brand, qty: qtyInput };
+      if (isWire) {
+        newItem.color = color || 'Red';
+        newItem.length = length || '90m';
+      }
+      setCart([...cart, newItem]);
       playSpeechPronunciation(material);
       triggerToast(`+${qtyInput} ${matName}`);
     }
   };
 
-  const handleRemoveFromCart = (materialId, brand) => {
-    const updated = cart.filter(item => !(item.materialId === materialId && item.brand === brand));
+  const handleRemoveFromCart = (materialId, brand, color, length) => {
+    const updated = cart.filter(
+      item => 
+        !(item.materialId === materialId && 
+          item.brand === brand && 
+          (!color || (item.color === color && item.length === length)))
+    );
     setCart(updated);
     triggerToast("Removed item.");
   };
@@ -706,31 +761,38 @@ export default function App() {
 
   // Filter stage tag mapper
   const itemsFiltered = useMemo(() => {
-    return materials.filter((item) => {
-      // In PostgreSQL database, piping => piping, wiring => wiring, finishing => fixtures
-      const dbStage = item.stage_tag || item.stage;
-      let matchesStage = true;
-      if (activeStage !== 'all') {
-        if (activeStage === 'finishing' || activeStage === 'fixtures') {
-          matchesStage = (dbStage === 'finishing' || dbStage === 'fixtures');
-        } else {
-          matchesStage = dbStage === activeStage;
-        }
+    return materials.filter((material) => {
+      // 1. Keep your high-performance global text search filter running perfectly
+      const nameEn = (material.name_en || material.nameEN || '');
+      const nameTe = (material.name_te || material.nameTE || '');
+      const subCatEn = (material.sub_category_en || material.sub_category_te || '');
+      const matchesSearch = lang === 'en' 
+        ? nameEn.toLowerCase().includes(searchQuery.toLowerCase()) || subCatEn.toLowerCase().includes(searchQuery.toLowerCase())
+        : nameTe.toLowerCase().includes(searchQuery.toLowerCase()) || subCatEn.toLowerCase().includes(searchQuery.toLowerCase());
+        
+      if (!matchesSearch) return false;
+      
+      // 2. If 'All' tab is selected, render everything out instantly
+      if (activeStage === 'all') return true;
+
+      // 3. SECURE ARRAY LOOKUP: Check if the current selected stage is inside the DB tag array
+      // Defensive check: handle both arrays or fallback string splits gracefully
+      let targetStages = [activeStage];
+      if (activeStage === 'stage_1_slap') targetStages.push('piping');
+      if (activeStage === 'stage_2_wall') targetStages.push('boxes', 'box');
+      if (activeStage === 'stage_3_wiring') targetStages.push('wiring');
+      if (activeStage === 'stage_4_finishing') targetStages.push('fixtures', 'finishing');
+
+      const stageTag = material.stage_tag || material.stage;
+      if (Array.isArray(stageTag)) {
+        return stageTag.some(tag => targetStages.includes(tag));
+      } else if (typeof stageTag === 'string') {
+        return targetStages.includes(stageTag);
       }
-      if (!matchesStage) return false;
-
-      if (searchQuery) {
-        const query = searchQuery.toLowerCase().trim();
-        const nameEn = (item.name_en || item.nameEN || '').toLowerCase();
-        const nameTe = (item.name_te || item.nameTE || '').toLowerCase();
-        const catEn = (item.sub_category_en || item.sub_category_te || '').toLowerCase();
-
-        return nameEn.includes(query) || nameTe.includes(query) || catEn.includes(query);
-      }
-
-      return true;
+      
+      return false;
     });
-  }, [materials, activeStage, searchQuery]);
+  }, [materials, searchQuery, activeStage, lang]);
 
   // Sync to PostgreSQL DB AND browser cache
   const handleSaveProject = async () => {
@@ -742,9 +804,12 @@ export default function App() {
     const newProject = {
       id: "proj_" + Date.now(),
       name: projectName,
+      project_name: projectName,
+      created_at: new Date().toISOString(),
       date: new Date().toLocaleDateString(lang === 'en' ? 'en-US' : 'te-IN', {
         year: 'numeric', month: 'short', day: 'numeric'
       }),
+      cart_payload: [...cart],
       items: [...cart]
     };
 
@@ -853,7 +918,11 @@ export default function App() {
         const name = lang === 'en' ? (mat.name_en || mat.nameEN) : (mat.name_te || mat.nameTE);
         const unit = mat.unit_metric || mat.unit || 'pcs';
         text += `${index + 1}. *${name}*\n`;
-        text += `   Brand: ${item.brand} | Qty: ${item.qty} ${unit}\n\n`;
+        let details = `   Brand: ${item.brand}`;
+        if (item.color) details += ` | Color: ${item.color}`;
+        if (item.length) details += ` | Length: ${item.length}`;
+        details += ` | Qty: ${item.qty} ${unit}\n\n`;
+        text += details;
       }
     });
 
@@ -1028,38 +1097,38 @@ export default function App() {
                 </h3>
                 <div className="grid grid-cols-2 gap-3">
                   <button
-                    onClick={() => { setActiveStage('piping'); setCurrentScreen('materials'); }}
+                    onClick={() => { setActiveStage('stage_1_slap'); setCurrentScreen('materials'); }}
                     className="bg-slate-950 hover:bg-slate-850 p-4 rounded-2xl flex flex-col items-center justify-center border-2 border-slate-800 hover:border-yellow-400/40 text-center transition-all space-y-2 active:scale-95"
                   >
                     <span className="text-3xl">🛠️</span>
-                    <span className="text-xs font-black">{lang === 'en' ? "1. Wall Piping" : "1. గోడ పైపింగ్"}</span>
-                    <span className="text-[9px] text-slate-500 uppercase font-bold">{lang === 'en' ? "Pipes & Bends" : "పైపులు, బెండ్లు"}</span>
+                    <span className="text-xs font-black">{lang === 'en' ? "1. Slap Casting" : "1. స్లాబ్ పైపింగ్"}</span>
+                    <span className="text-[9px] text-slate-500 uppercase font-bold">{lang === 'en' ? "Pipes & Conduits" : "పైపులు, బెండ్లు"}</span>
                   </button>
 
                   <button
-                    onClick={() => { setActiveStage('box'); setCurrentScreen('materials'); }}
+                    onClick={() => { setActiveStage('stage_2_wall'); setCurrentScreen('materials'); }}
                     className="bg-slate-950 hover:bg-slate-850 p-4 rounded-2xl flex flex-col items-center justify-center border-2 border-slate-800 hover:border-yellow-400/40 text-center transition-all space-y-2 active:scale-95"
                   >
                     <span className="text-3xl">🔲</span>
-                    <span className="text-xs font-black">{lang === 'en' ? "2. Box Install" : "2. బాక్సులు పెట్టడం"}</span>
+                    <span className="text-xs font-black">{lang === 'en' ? "2. Wall Piping/Boxes" : "2. వాల్ కటింగ్ & బాక్సులు"}</span>
                     <span className="text-[9px] text-slate-500 uppercase font-bold">{lang === 'en' ? "Metal GI Boxes" : "ఇనుప డబ్బాలు"}</span>
                   </button>
 
                   <button
-                    onClick={() => { setActiveStage('wiring'); setCurrentScreen('materials'); }}
+                    onClick={() => { setActiveStage('stage_3_wiring'); setCurrentScreen('materials'); }}
                     className="bg-slate-950 hover:bg-slate-850 p-4 rounded-2xl flex flex-col items-center justify-center border-2 border-slate-800 hover:border-yellow-400/40 text-center transition-all space-y-2 active:scale-95"
                   >
                     <span className="text-3xl">🔌</span>
-                    <span className="text-xs font-black">{lang === 'en' ? "3. Wire Pulling" : "3. వైరింగ్ లాగడం"}</span>
+                    <span className="text-xs font-black">{lang === 'en' ? "3. Wire Pulling" : "3. వైరింగ్ & DB బోర్డులు"}</span>
                     <span className="text-[9px] text-slate-500 uppercase font-bold">{lang === 'en' ? "Wires & Tapes" : "వైర్లు, టేపులు"}</span>
                   </button>
 
                   <button
-                    onClick={() => { setActiveStage('finishing'); setCurrentScreen('materials'); }}
+                    onClick={() => { setActiveStage('stage_4_finishing'); setCurrentScreen('materials'); }}
                     className="bg-slate-950 hover:bg-slate-850 p-4 rounded-2xl flex flex-col items-center justify-center border-2 border-slate-800 hover:border-yellow-400/40 text-center transition-all space-y-2 active:scale-95"
                   >
                     <span className="text-3xl">💡</span>
-                    <span className="text-xs font-black">{lang === 'en' ? "4. Final Fitting" : "4. ఫిట్టింగ్స్ అమర్చడం"}</span>
+                    <span className="text-xs font-black">{lang === 'en' ? "4. Finishing Trims" : "4. ఫినిషింగ్ ఫిట్టింగ్స్"}</span>
                     <span className="text-[9px] text-slate-500 uppercase font-bold">{lang === 'en' ? "Switches, Bulbs" : "స్విచ్‌లు, లైట్లు"}</span>
                   </button>
                 </div>
@@ -1152,25 +1221,19 @@ export default function App() {
 
               {/* Construction Stage Quick Toggles */}
               <div className="bg-slate-950 p-2 border-b border-slate-800 sticky top-12 z-30">
-                <div className="flex space-x-1.5 overflow-x-auto scrollbar-none py-1">
-                  {[
-                    { key: 'all', label: t('all') },
-                    { key: 'piping', label: lang === 'en' ? "1. Piping 🛠️" : "1. పైపింగ్ 🛠️" },
-                    { key: 'box', label: lang === 'en' ? "2. Boxes 🔲" : "2. బాక్సులు 🔲" },
-                    { key: 'wiring', label: lang === 'en' ? "3. Wiring 🔌" : "3. వైరింగ్ 🔌" },
-                    { key: 'finishing', label: lang === 'en' ? "4. Fittings 💡" : "4. ఫిట్టింగ్స్ 💡" }
-                  ].map((st) => (
+                <div className="flex gap-2 overflow-x-auto pb-3 scrollbar-none snap-x px-4 py-1">
+                  {structuralStages.map((stage) => (
                     <button
-                      key={st.key}
+                      key={stage.id}
                       onClick={() => {
-                        setActiveStage(st.key);
+                        setActiveStage(stage.id);
                       }}
-                      className={`whitespace-nowrap px-4 py-2.5 rounded-xl text-xs font-black uppercase transition-all active:scale-95 ${activeStage === st.key
+                      className={`snap-center shrink-0 whitespace-nowrap px-4 py-2.5 rounded-xl text-xs font-black uppercase transition-all active:scale-95 ${activeStage === stage.id
                         ? 'bg-yellow-400 text-white shadow-lg'
                         : 'bg-slate-900 text-slate-300'
                         }`}
                     >
-                      {st.label}
+                      {lang === 'en' ? stage.en : stage.te}
                     </button>
                   ))}
                 </div>
@@ -1212,10 +1275,20 @@ export default function App() {
                 ) : (
                   <div className="grid grid-cols-2 gap-3">
                     {itemsFiltered.map((mat) => {
+                      const isWire = mat.image_slug && mat.image_slug.startsWith('wire_');
                       const itemInCart = cart.find(i => i.materialId === mat.id);
                       const isAdded = !!itemInCart;
-                      const activeBrand = itemInCart ? itemInCart.brand : (mat.brands[0] || 'Local');
-                      const activeQty = itemInCart ? itemInCart.qty : 1;
+                      const getDefaultForMat = (slug) => {
+                        if (!slug) return 'Generic';
+                        if (slug.startsWith('wire_')) return 'Finolex';
+                        if (slug.startsWith('pipe_') || slug.includes('bend')) return 'Sudhakar';
+                        if (slug.startsWith('tool_')) return 'Swastick';
+                        return 'Goldmadel';
+                      };
+                      const activeBrand = itemInCart ? itemInCart.brand : getDefaultForMat(mat.image_slug || mat.visual || '');
+                      const activeQty = itemInCart ? itemInCart.qty : 0;
+                      const activeColor = (itemInCart && itemInCart.color) ? itemInCart.color : 'Red';
+                      const activeLength = (itemInCart && itemInCart.length) ? itemInCart.length : '90m';
                       const isPronouncing = activePronunciation === mat.id;
                       const visualType = getVisualType(mat.image_slug || mat.visual);
 
@@ -1231,7 +1304,7 @@ export default function App() {
                         >
                           {/* Visual representation of item */}
                           <div
-                            onClick={() => handleAddOrUpdateCart(mat, activeBrand, activeQty)}
+                            onClick={() => handleAddOrUpdateCart(mat, activeBrand, activeQty || 1, activeColor, activeLength)}
                             className="bg-slate-900 rounded-xl p-2 flex items-center justify-center cursor-pointer min-h-[100px] border border-slate-800/50"
                           >
                             <MaterialVisual type={visualType} className="w-16 h-16 transform hover:scale-110 transition-transform" />
@@ -1259,38 +1332,117 @@ export default function App() {
                             </span>
                           </div>
 
-                          {/* Controls Footer of Card */}
-                          <div className="space-y-2 pt-1 border-t border-slate-900">
-                            {/* Brand dropdown */}
-                            <select
-                              value={activeBrand}
-                              onChange={(e) => handleAddOrUpdateCart(mat, e.target.value, activeQty)}
-                              className="bg-slate-900 text-slate-300 text-[10px] font-black rounded-lg p-2 border border-slate-800 w-full focus:outline-none"
-                            >
-                              {mat.brands.map(b => (
-                                <option key={b} value={b}>{b}</option>
-                              ))}
-                            </select>
+                          {/* Wire Variant Selection Panel Layer */}
+                          {isWire && (
+                            <div className="mt-2 grid grid-cols-2 gap-2 bg-slate-900 p-2 rounded-xl border border-slate-800 text-left">
+                              <div className="text-left">
+                                <label className="block text-[8px] font-black uppercase tracking-wider text-slate-400 mb-1 text-left">
+                                  {lang === 'en' ? "Insulation Color" : "వైర్ కలర్"}
+                                </label>
+                                <select 
+                                  value={activeColor} 
+                                  onChange={(e) => handleAddOrUpdateCart(mat, activeBrand, activeQty, e.target.value, activeLength)}
+                                  className="w-full bg-slate-950 text-slate-300 text-[10px] font-black rounded-lg p-1.5 border border-slate-800 focus:outline-none"
+                                >
+                                  <option value="Red">🔴 Red (ఫేస్)</option>
+                                  <option value="Black">⚫ Black (న్యూట్రల్)</option>
+                                  <option value="Green">🟢 Green (ఎర్త్)</option>
+                                  <option value="Yellow">🟡 Yellow (ఇన్వర్టర్)</option>
+                                  <option value="Grey">⚪ Grey (కంట్రోల్)</option>
+                                </select>
+                              </div>
+                              
+                              <div className="text-left">
+                                <label className="block text-[8px] font-black uppercase tracking-wider text-slate-400 mb-1 text-left">
+                                  {lang === 'en' ? "Bundle Size" : "బైండింగ్ పరిమాణం"}
+                                </label>
+                                <select 
+                                  value={activeLength} 
+                                  onChange={(e) => handleAddOrUpdateCart(mat, activeBrand, activeQty, activeColor, e.target.value)}
+                                  className="w-full bg-slate-950 text-slate-300 text-[10px] font-black rounded-lg p-1.5 border border-slate-800 focus:outline-none"
+                                >
+                                  <option value="90m">📦 90 Meters Bindal</option>
+                                  <option value="180m">📦 180 Meters Bindal</option>
+                                </select>
+                              </div>
+                            </div>
+                          )}
 
-                            {/* Massive Target Plus / Minus Controls */}
-                            <div className="flex items-center justify-between gap-1.5">
-                              <button
-                                onClick={() => handleAddOrUpdateCart(mat, activeBrand, activeQty - 1)}
-                                className="w-10 h-10 bg-yellow-400 hover:bg-yellow-500 text-white font-black text-xl rounded-xl flex items-center justify-center border border-slate-800 shrink-0 transition-colors"
+                          {/* Optimized Compact Action Container for Tight Grids */}
+                          <div className="mt-3 pt-2.5 border-t border-slate-800 space-y-2 text-left">
+                            
+                            {/* 1. Brand Selector Dropdown: Clean, compact padding */}
+                            <div className="relative text-left">
+                              <select
+                                value={activeBrand}
+                                onChange={(e) => handleAddOrUpdateCart(mat, e.target.value, activeQty || 1, activeColor, activeLength)}
+                                className="w-full bg-slate-900 text-[11px] font-bold rounded-lg px-2 py-1.5 border border-slate-800 text-slate-300 focus:outline-none focus:border-yellow-400 transition-colors duration-150 appearance-none cursor-pointer truncate pr-6 text-left"
                               >
-                                -
-                              </button>
+                                {isWire ? (
+                                  <>
+                                    <option value="Finolex">Finolex</option>
+                                    <option value="Polycab">Polycab</option>
+                                    <option value="Havells">Havells</option>
+                                    <option value="RR Kabel">RR Kabel</option>
+                                  </>
+                                ) : (mat.image_slug && (mat.image_slug.startsWith('pipe_') || mat.image_slug.includes('bend'))) ? (
+                                  <>
+                                    <option value="Sudhakar">Sudhakar</option>
+                                    <option value="Supreme">Supreme</option>
+                                  </>
+                                ) : (mat.image_slug && mat.image_slug.startsWith('tool_')) ? (
+                                  <>
+                                    <option value="Swastick">Swastick</option>
+                                    <option value="Tata">Tata</option>
+                                  </>
+                                ) : (
+                                  <>
+                                    <option value="Goldmadel">Goldmadel</option>
+                                    <option value="Legrand">Legrand</option>
+                                    <option value="Anchor">Anchor</option>
+                                    <option value="Schneider">Schneider</option>
+                                  </>
+                                )}
+                                <option value="Generic">Generic</option>
+                              </select>
+                              {/* Custom subtle dropdown arrow to save space over browser default icons */}
+                              <div className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-slate-500 text-[9px]">
+                                ▼
+                              </div>
+                            </div>
 
-                              <span className="text-sm font-black text-slate-100 text-center flex-1">
-                                {isAdded ? activeQty : 0}
+                            {/* 2. Ultra-Compact Step Counter: Row-aligned to maximize vertical breathing room */}
+                            <div className="flex items-center justify-between gap-1 bg-slate-900 border border-slate-800/60 rounded-lg p-1 text-left">
+                              {/* Unit Label on the Left */}
+                              <span className="text-[10px] font-bold text-slate-500 pl-1 uppercase tracking-wider text-left">
+                                {mat.unit_metric || mat.unit || 'Pcs'}
                               </span>
 
-                              <button
-                                onClick={() => handleAddOrUpdateCart(mat, activeBrand, activeQty + 1)}
-                                className="w-10 h-10 bg-yellow-400 hover:bg-yellow-500 text-white font-black text-xl rounded-xl flex items-center justify-center border border-slate-800 shrink-0 transition-colors"
-                              >
-                                +
-                              </button>
+                              {/* Controls grouped closely on the right */}
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddOrUpdateCart(mat, activeBrand, activeQty - 1, activeColor, activeLength)}
+                                  className="w-6 h-6 rounded-md bg-slate-950 hover:bg-yellow-400/20 text-slate-400 hover:text-yellow-400 font-extrabold text-xs flex items-center justify-center border border-slate-800/40 shadow-sm active:scale-95 transition-transform select-none"
+                                >
+                                  −
+                                </button>
+
+                                <input
+                                  type="number"
+                                  value={activeQty}
+                                  onChange={(e) => handleAddOrUpdateCart(mat, activeBrand, Math.max(0, parseInt(e.target.value) || 0), activeColor, activeLength)}
+                                  className="w-8 text-center text-xs font-black text-slate-100 bg-transparent focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                />
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddOrUpdateCart(mat, activeBrand, activeQty + 1, activeColor, activeLength)}
+                                  className="w-6 h-6 rounded-md bg-slate-950 hover:bg-yellow-400/20 text-slate-400 hover:text-yellow-400 font-extrabold text-xs flex items-center justify-center border border-slate-800/40 shadow-sm active:scale-95 transition-transform select-none"
+                                >
+                                  +
+                                </button>
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -1334,31 +1486,55 @@ export default function App() {
                 </div>
               ) : (
                 <>
-                  <div className="space-y-3">
+                  <div className="space-y-3 text-left">
                     {cart.map((item) => {
                       const mat = findActiveMaterial(item.materialId);
                       if (!mat) return null;
                       const visualType = getVisualType(mat.image_slug || mat.visual);
+                      const key = item.color 
+                        ? `${item.materialId}-${item.brand}-${item.color}-${item.length}`
+                        : `${item.materialId}-${item.brand}`;
 
                       return (
                         <div
-                          key={`${item.materialId}-${item.brand}`}
-                          className="bg-slate-950 p-3 rounded-2xl border-2 border-slate-800 flex items-center justify-between"
+                          key={key}
+                          className="bg-slate-950 p-3 rounded-2xl border-2 border-slate-800 flex items-center justify-between text-left"
                         >
-                          <div className="flex items-center space-x-3 min-w-0">
+                          <div className="flex items-center space-x-3 min-w-0 text-left">
                             {/* Visual Thumbnail */}
                             <div className="w-12 h-12 bg-slate-900 rounded-xl p-1 shrink-0 flex items-center justify-center border border-slate-800">
                               <MaterialVisual type={visualType} className="w-9 h-9" />
                             </div>
-                            <div className="min-w-0">
+                            <div className="min-w-0 text-left">
                               <h4 className="font-extrabold text-slate-200 text-xs truncate">
                                 {lang === 'en' ? (mat.name_en || mat.nameEN) : (mat.name_te || mat.nameTE)}
                               </h4>
-                              <div className="flex items-center space-x-2 mt-1">
-                                <span className="text-[10px] text-slate-400 bg-slate-900 px-2 py-0.5 rounded">
-                                  {item.brand}
+                              <div className="flex flex-wrap gap-1.5 items-center mt-1.5 text-left">
+                                {/* Brand Tag Capsule */}
+                                <span className="inline-block bg-slate-800 text-slate-300 text-[10px] font-bold px-2 py-0.5 rounded-md border border-slate-700/40">
+                                  🏷️ {item.brand}
                                 </span>
-                                <span className="text-[10px] text-slate-500 uppercase font-bold">
+                                
+                                {/* If wire modifiers exist, expose them neatly side-by-side */}
+                                {item.color && (
+                                  <span className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                    item.color === 'Red' ? 'bg-red-950/80 text-red-400 border-red-900/30' :
+                                    item.color === 'Black' ? 'bg-slate-950 text-slate-400 border-slate-900' :
+                                    item.color === 'Green' ? 'bg-green-950/80 text-green-400 border-green-900/30' :
+                                    item.color === 'Yellow' ? 'bg-yellow-950/80 text-yellow-400 border-yellow-900/30' :
+                                    'bg-slate-800 text-slate-300 border-slate-700/40'
+                                  }`}>
+                                    🎨 {item.color}
+                                  </span>
+                                )}
+                                
+                                {item.length && (
+                                  <span className="inline-block bg-yellow-400/10 text-yellow-400 text-[10px] font-bold px-2 py-0.5 rounded-md border border-yellow-400/20">
+                                    📦 {item.length}
+                                  </span>
+                                )}
+
+                                <span className="text-[10px] text-slate-500 uppercase font-bold pl-1">
                                   {item.qty} {mat.unit_metric || mat.unit || 'pcs'}
                                 </span>
                               </div>
@@ -1369,7 +1545,7 @@ export default function App() {
                             {/* Giant Target Buttons */}
                             <div className="flex items-center bg-slate-900 rounded-xl border border-slate-800 overflow-hidden">
                               <button
-                                onClick={() => handleAddOrUpdateCart(mat, item.brand, item.qty - 1)}
+                                onClick={() => handleAddOrUpdateCart(mat, item.brand, item.qty - 1, item.color, item.length)}
                                 className="px-3 py-2 text-base text-white bg-yellow-400 hover:bg-yellow-500 font-black transition-colors"
                               >
                                 -
@@ -1378,7 +1554,7 @@ export default function App() {
                                 {item.qty}
                               </span>
                               <button
-                                onClick={() => handleAddOrUpdateCart(mat, item.brand, item.qty + 1)}
+                                onClick={() => handleAddOrUpdateCart(mat, item.brand, item.qty + 1, item.color, item.length)}
                                 className="px-3 py-2 text-base text-white bg-yellow-400 hover:bg-yellow-500 font-black transition-colors"
                               >
                                 +
@@ -1386,7 +1562,7 @@ export default function App() {
                             </div>
 
                             <button
-                              onClick={() => handleRemoveFromCart(item.materialId, item.brand)}
+                              onClick={() => handleRemoveFromCart(item.materialId, item.brand, item.color, item.length)}
                               className="text-red-400 hover:text-red-300 p-2 text-lg font-black"
                             >
                               ✕
@@ -1456,15 +1632,19 @@ export default function App() {
                   <p className="text-[10px] text-slate-500 mt-1">Date: {new Date().toLocaleDateString()}</p>
                 </div>
 
-                <div className="space-y-3 py-4 border-b border-dashed border-slate-300 text-[11px] font-bold">
+                <div className="space-y-3 py-4 border-b border-dashed border-slate-300 text-[11px] font-bold text-left">
                   {cart.map((item, index) => {
                     const mat = findActiveMaterial(item.materialId);
                     if (!mat) return null;
                     return (
-                      <div key={index} className="flex justify-between items-start">
-                        <div className="pr-2">
+                      <div key={index} className="flex justify-between items-start text-left">
+                        <div className="pr-2 text-left">
                           <span className="font-extrabold">{index + 1}. {lang === 'en' ? (mat.name_en || mat.nameEN) : (mat.name_te || mat.nameTE)}</span>
-                          <div className="text-[10px] text-slate-500 pl-3">Brand: {item.brand}</div>
+                          <div className="text-[10px] text-slate-500 pl-3">
+                            Brand: {item.brand}
+                            {item.color ? ` | Color: ${item.color}` : ''}
+                            {item.length ? ` | Length: ${item.length}` : ''}
+                          </div>
                         </div>
                         <span className="font-black whitespace-nowrap">{item.qty} {mat.unit_metric || mat.unit || 'pcs'}</span>
                       </div>
@@ -1514,82 +1694,95 @@ export default function App() {
 
           {/* E. COMPREHENSIVE SAVED SLIPS REGISTRY */}
           {currentScreen === 'history' && (
-            <div className="p-4 space-y-4 animate-fadeIn">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <h3 className="text-base font-black text-slate-100 flex items-center space-x-2">
-                  <span>📂</span>
-                  <span>{t('historyTitle')}</span>
-                </h3>
-                <button
-                  onClick={() => setCurrentScreen('home')}
-                  className="text-xs text-yellow-400 font-black animate-pulse"
-                >
-                  ← {t('back')}
-                </button>
+            <div className="max-w-md mx-auto p-4 space-y-4 animate-fadeIn">
+              <div className="flex items-center justify-between border-b pb-2 mb-4">
+                <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
+                  📓 {lang === 'en' ? "Project Ledger Logs" : "ప్రాజెక్ట్ రికార్డులు"}
+                </h2>
+                <div className="flex items-center gap-2">
+                  <span className="bg-slate-100 text-slate-600 text-xs font-semibold px-2.5 py-1 rounded-full">
+                    {history.length} {lang === 'en' ? "Saved" : "సేవ్ చేయబడినవి"}
+                  </span>
+                  <button
+                    onClick={() => setCurrentScreen('home')}
+                    className="text-xs text-yellow-400 font-black animate-pulse"
+                  >
+                    ← {t('back')}
+                  </button>
+                </div>
               </div>
 
               {history.length === 0 ? (
-                <div className="text-center py-20 px-4 space-y-3">
-                  <span className="text-6xl block">📂</span>
-                  <p className="text-slate-400 text-xs font-black">
-                    No stored list histories saved yet.
+                <div className="text-center py-16 bg-white rounded-2xl border border-dashed border-slate-200 p-6 shadow-sm">
+                  <div className="text-4xl mb-3">📋</div>
+                  <p className="text-slate-500 font-medium">
+                    {lang === 'en' ? "No active site logs found." : "సేవ్ చేసిన ప్రాజెక్ట్లు లేవు."}
+                  </p>
+                  <p className="text-xs text-slate-400 mt-1">
+                    {lang === 'en' ? "Build a loadlist and save it to see it here." : "మెటీరియల్స్ లిస్ట్ని సేవ్ చేస్తే ఇక్కడ కనిపిస్తుంది."}
                   </p>
                 </div>
               ) : (
-                <div className="space-y-3">
-                  {history.map((proj) => (
-                    <div
-                      key={proj.id}
-                      onClick={() => {
-                        setCart(proj.items);
-                        setCurrentScreen('cart');
-                        triggerToast("Loaded site slip!");
-                      }}
-                      className="bg-slate-950 hover:bg-slate-850 p-4 rounded-2xl border-2 border-slate-800 cursor-pointer transition-all space-y-3 active:scale-98"
-                    >
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <h4 className="font-extrabold text-slate-100 text-xs">{proj.name}</h4>
-                          <p className="text-[10px] text-slate-500 font-bold mt-1">Stored On: {proj.date}</p>
-                        </div>
-                        <span className="text-yellow-400 font-black text-xs bg-yellow-400/10 px-2 py-1 rounded-lg">
-                          {proj.items.length} Items
-                        </span>
-                      </div>
+                <div className="space-y-3.5 text-left">
+                  {history.map((project) => {
+                    // Parse items calculation safely regardless if stored as JSON string or object
+                    const payload = typeof project.cart_payload === 'string' 
+                      ? JSON.parse(project.cart_payload) 
+                      : (project.cart_payload || []);
+                    
+                    const totalItemsCount = Array.isArray(payload) ? payload.length : Object.keys(payload).length;
 
-                      {/* Summary list cards preview block */}
-                      <div className="bg-slate-900 p-3 rounded-xl text-[10px] text-slate-300 space-y-1.5">
-                        {proj.items.slice(0, 3).map((item, idx) => {
-                          const mat = findActiveMaterial(item.materialId);
-                          if (!mat) return null;
-                          return (
-                            <div key={idx} className="flex justify-between font-bold">
-                              <span className="truncate pr-2">• {lang === 'en' ? (mat.name_en || mat.nameEN) : (mat.name_te || mat.nameTE)}</span>
-                              <span className="font-black text-yellow-400">x{item.qty}</span>
-                            </div>
-                          );
-                        })}
-                        {proj.items.length > 3 && (
-                          <div className="text-[9px] text-slate-500 pt-1 text-center font-bold">
-                            + {proj.items.length - 3} more items
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex justify-between items-center pt-2 border-t border-slate-900 text-xs font-bold">
-                        <span className="text-yellow-400">
-                          🔄 Click to Reload
-                        </span>
-
-                        <button
-                          onClick={(e) => deleteHistoryItem(proj.id, e)}
-                          className="text-red-400 hover:underline px-2 py-1"
+                    return (
+                      <div 
+                        key={project.id} 
+                        className="bg-white border-l-4 border-amber-500 rounded-xl p-4 shadow-sm relative hover:shadow-md transition-shadow duration-200 border border-slate-100"
+                      >
+                        {/* Purge Delete Action Control Button */}
+                        <button 
+                          onClick={() => handleDeleteProject(project.id)}
+                          className="absolute top-4 right-4 text-slate-300 hover:text-red-500 bg-slate-50 hover:bg-red-50 w-7 h-7 rounded-full flex items-center justify-center transition-colors duration-200 text-sm"
+                          title={lang === 'en' ? "Delete project" : "తొలగించు"}
                         >
-                          Delete
+                          🗑️
                         </button>
+
+                        {/* Project Log Info */}
+                        <div className="pr-6 text-left">
+                          <h3 className="font-bold text-slate-800 text-base leading-tight">
+                            {project.project_name}
+                          </h3>
+                          <p className="text-[11px] text-slate-400 font-medium mt-1.5 flex items-center gap-1">
+                            📅 {new Date(project.created_at).toLocaleDateString(lang === 'en' ? 'en-IN' : 'te-IN')} 
+                            • ⏱️ {new Date(project.created_at).toLocaleTimeString(lang === 'en' ? 'en-US' : 'en-IN', {hour: '2-digit', minute:'2-digit'})}
+                          </p>
+                        </div>
+
+                        {/* Item Manifest Capsule Summary Tag */}
+                        <div className="mt-3.5 flex items-center justify-between pt-3 border-t border-slate-50">
+                          <div className="flex items-center gap-1.5 text-xs text-slate-600 font-medium">
+                            <span className="inline-block bg-amber-50 text-amber-700 px-2 py-0.5 rounded text-[11px] font-bold">
+                              {totalItemsCount} {totalItemsCount === 1 ? 'Item' : 'Items'}
+                            </span>
+                            <span className="text-slate-400 text-[11px]">
+                              {lang === 'en' ? "cataloged for deployment" : "లిస్ట్లో ఉన్నాయి"}
+                            </span>
+                          </div>
+                          
+                          <button 
+                            onClick={() => {
+                              // Advanced bonus: option to load this historical payload back into active cart session
+                              setCart(Array.isArray(payload) ? payload : Object.values(payload));
+                              setCurrentScreen('cart');
+                              triggerToast(lang === 'en' ? "Loaded back to active cart!" : "కార్ట్లోకి లోడ్ చేయబడింది!");
+                            }}
+                            className="text-xs text-amber-600 hover:text-amber-700 font-semibold flex items-center gap-0.5"
+                          >
+                            {lang === 'en' ? "View/Edit" : "చూడండి"} →
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
